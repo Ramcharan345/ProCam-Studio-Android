@@ -5,7 +5,12 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.*
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -15,9 +20,19 @@ import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.*
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.*
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
@@ -30,7 +45,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var previewView: PreviewView
 
+    // Explicit CameraX Camera type fixes the build error.
     private var camera: Camera? = null
+
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
@@ -131,9 +148,10 @@ class MainActivity : ComponentActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    // MAIN INTERFACE
+
     private fun createInterface() {
 
-        // TOP BRAND
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -162,7 +180,8 @@ class MainActivity : ComponentActivity() {
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
         )
 
-        // RIGHT SIDE CONTROLS
+        // RIGHT CONTROLS
+
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -191,7 +210,8 @@ class MainActivity : ComponentActivity() {
         root.addView(
             side,
             FrameLayout.LayoutParams(
-                dp(66), -2,
+                dp(66),
+                -2,
                 Gravity.END or Gravity.CENTER_VERTICAL
             ).apply {
                 rightMargin = dp(7)
@@ -199,6 +219,7 @@ class MainActivity : ComponentActivity() {
         )
 
         // BOTTOM CONTROLS
+
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -217,7 +238,6 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(-1, dp(25))
         )
 
-        // CAMERA MODES
         val modes = LinearLayout(this).apply {
             gravity = Gravity.CENTER
         }
@@ -230,15 +250,18 @@ class MainActivity : ComponentActivity() {
                             videoMode = false
                             portraitMode = false
                         }
+
                         "VIDEO" -> {
                             videoMode = true
                             portraitMode = false
                         }
+
                         "PORTRAIT" -> {
                             videoMode = false
                             portraitMode = true
                         }
                     }
+
                     updateMode()
                 }
             )
@@ -247,6 +270,7 @@ class MainActivity : ComponentActivity() {
         bottom.addView(modes)
 
         // ZOOM
+
         val zoomRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(8))
@@ -263,6 +287,7 @@ class MainActivity : ComponentActivity() {
         bottom.addView(zoomRow)
 
         // SHUTTER
+
         val captureRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
         }
@@ -279,6 +304,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             setTextColor(brown)
             setBackgroundColor(white)
+
             setOnClickListener {
                 if (videoMode) {
                     toggleRecording()
@@ -290,14 +316,21 @@ class MainActivity : ComponentActivity() {
 
         captureRow.addView(
             shutter,
-            LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+            LinearLayout.LayoutParams(
+                dp(76),
+                dp(76)
+            ).apply {
                 setMargins(dp(18), 0, dp(18), 0)
             }
         )
 
         captureRow.addView(
             control("▶", 55) {
-                galleryLauncher.launch("image/*")
+                if (videoMode) {
+                    toggleRecording()
+                } else {
+                    galleryLauncher.launch("image/*")
+                }
             }
         )
 
@@ -314,6 +347,7 @@ class MainActivity : ComponentActivity() {
         size: Int,
         action: () -> Unit
     ): TextView {
+
         return TextView(this).apply {
             this.text = text
             textSize = if (text.length > 3) 11f else 16f
@@ -324,7 +358,8 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { action() }
 
             layoutParams = LinearLayout.LayoutParams(
-                dp(size), dp(size)
+                dp(size),
+                dp(size)
             ).apply {
                 setMargins(dp(3), dp(3), dp(3), dp(3))
             }
@@ -332,7 +367,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // CAMERA INITIALIZATION
+
     private fun startCamera() {
+
         val future = ProcessCameraProvider.getInstance(this)
 
         future.addListener({
@@ -388,24 +425,29 @@ class MainActivity : ComponentActivity() {
     }
 
     // CAMERA SWITCH
+
     private fun switchCamera() {
+
         if (recording != null) {
             message("Stop recording first")
             return
         }
 
         lens =
-            if (lens == CameraSelector.LENS_FACING_BACK)
+            if (lens == CameraSelector.LENS_FACING_BACK) {
                 CameraSelector.LENS_FACING_FRONT
-            else
+            } else {
                 CameraSelector.LENS_FACING_BACK
+            }
 
         flashOn = false
         startCamera()
     }
 
     // ZOOM
+
     private fun setZoom(value: Float) {
+
         val state = camera?.cameraInfo?.zoomState?.value
 
         if (state == null) {
@@ -423,7 +465,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // FLASH
+
     private fun toggleFlash() {
+
         val info = camera?.cameraInfo ?: return
 
         if (!info.hasFlashUnit()) {
@@ -432,22 +476,25 @@ class MainActivity : ComponentActivity() {
         }
 
         flashOn = !flashOn
+
         camera?.cameraControl?.enableTorch(flashOn)
 
-        message(if (flashOn) "Torch ON" else "Torch OFF")
+        message(
+            if (flashOn) "Torch ON" else "Torch OFF"
+        )
     }
 
     // GRID
+
     private fun toggleGrid() {
+
         gridOn = !gridOn
 
         if (gridOn) {
+
             val grid = GridOverlay(this)
-            grid.tag = "camera_grid"
             gridView = grid
 
-            // Insert directly above the camera preview,
-            // keeping all interface controls visible.
             root.addView(
                 grid,
                 1,
@@ -455,17 +502,22 @@ class MainActivity : ComponentActivity() {
             )
 
             message("Grid ON")
+
         } else {
+
             gridView?.let {
                 root.removeView(it)
             }
+
             gridView = null
             message("Grid OFF")
         }
     }
 
     // PHOTO CAPTURE
+
     private fun takePhoto() {
+
         val capture = imageCapture ?: run {
             message("Camera not ready")
             return
@@ -496,23 +548,30 @@ class MainActivity : ComponentActivity() {
         capture.takePicture(
             options,
             ContextCompat.getMainExecutor(this),
+
             object : ImageCapture.OnImageSavedCallback {
 
                 override fun onImageSaved(
                     result: ImageCapture.OutputFileResults
                 ) {
+
                     val uri = result.savedUri
 
                     if (uri != null &&
                         (selectedLook != "Natural" || aiEnhance)
                     ) {
+
+                        val look = selectedLook
+                        val enhance = aiEnhance
+
                         Thread {
-                            processPhoto(uri)
+                            processPhoto(uri, look, enhance)
 
                             runOnUiThread {
                                 message("Enhanced photo saved")
                             }
                         }.start()
+
                     } else {
                         message("Photo saved!")
                     }
@@ -528,8 +587,15 @@ class MainActivity : ComponentActivity() {
     }
 
     // PHOTO COLOUR PROCESSING
-    private fun processPhoto(uri: Uri) {
+
+    private fun processPhoto(
+        uri: Uri,
+        look: String,
+        enhance: Boolean
+    ) {
+
         try {
+
             val input = contentResolver.openInputStream(uri)
                 ?: return
 
@@ -543,10 +609,14 @@ class MainActivity : ComponentActivity() {
             val pixels = IntArray(width * height)
 
             original.getPixels(
-                pixels, 0, width, 0, 0, width, height
+                pixels,
+                0,
+                width,
+                0,
+                0,
+                width,
+                height
             )
-
-            val look = selectedLook
 
             var warmth = 0f
             var saturation = 1f
@@ -554,6 +624,7 @@ class MainActivity : ComponentActivity() {
             var brightness = 0f
 
             when {
+
                 look.contains("Vivid") ||
                 look.contains("Dynamic") -> {
                     saturation = 1.25f
@@ -594,13 +665,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (aiEnhance) {
+            if (enhance) {
                 contrast *= 1.12f
                 saturation *= 1.08f
                 brightness += 5f
             }
 
             for (i in pixels.indices) {
+
                 val c = pixels[i]
 
                 var r = Color.red(c).toFloat()
@@ -608,7 +680,8 @@ class MainActivity : ComponentActivity() {
                 var b = Color.blue(c).toFloat()
 
                 val gray = 0.299f * r +
-                    0.587f * g + 0.114f * b
+                    0.587f * g +
+                    0.114f * b
 
                 r = gray + (r - gray) * saturation
                 g = gray + (g - gray) * saturation
@@ -637,7 +710,13 @@ class MainActivity : ComponentActivity() {
             )
 
             output.setPixels(
-                pixels, 0, width, 0, 0, width, height
+                pixels,
+                0,
+                width,
+                0,
+                0,
+                width,
+                height
             )
 
             original.recycle()
@@ -658,6 +737,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // VIDEO RECORDING
+
     private fun toggleRecording() {
 
         if (recording != null) {
@@ -693,17 +773,20 @@ class MainActivity : ComponentActivity() {
             ).setContentValues(values).build()
 
         try {
+
             recording = video.output
                 .prepareRecording(this, options)
                 .start(ContextCompat.getMainExecutor(this)) { event ->
 
                     when (event) {
+
                         is VideoRecordEvent.Start -> {
                             shutter?.text = "■"
                             message("Recording...")
                         }
 
                         is VideoRecordEvent.Finalize -> {
+
                             recording = null
                             shutter?.text = "●"
 
@@ -723,7 +806,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // HDR EXPOSURE ASSIST
+
     private fun toggleHdr() {
+
         val currentCamera = camera ?: return
 
         val range = currentCamera.cameraInfo
@@ -746,13 +831,18 @@ class MainActivity : ComponentActivity() {
             .setExposureCompensationIndex(index)
 
         message(
-            if (hdrOn) "HDR exposure assist ON"
-            else "HDR exposure assist OFF"
+            if (hdrOn) {
+                "HDR exposure assist ON"
+            } else {
+                "HDR exposure assist OFF"
+            }
         )
     }
 
     // PHONE PRESETS
+
     private fun showPhonePresets() {
+
         showPresets(
             "PHONE CAMERA PRESETS",
             listOf(
@@ -792,7 +882,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // CAMERA PRESETS
+
     private fun showCameraPresets() {
+
         showPresets(
             "CAMERA PRESETS",
             listOf(
@@ -824,19 +916,24 @@ class MainActivity : ComponentActivity() {
         title: String,
         presets: List<String>
     ) {
+
         android.app.AlertDialog.Builder(this)
             .setTitle(title)
             .setItems(presets.toTypedArray()) { _, index ->
+
                 selectedLook = presets[index]
                 statusText?.text = selectedLook
+
                 message("$selectedLook selected")
             }
             .setNegativeButton("CLOSE", null)
             .show()
     }
 
-    // WHITE BALANCE LOOKS
+    // WHITE BALANCE
+
     private fun showWhiteBalance() {
+
         val options = arrayOf(
             "Auto / Natural",
             "Warm",
@@ -865,8 +962,10 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    // AI ENHANCEMENT
+    // AI PHOTO ENHANCEMENT
+
     private fun showAiOptions() {
+
         android.app.AlertDialog.Builder(this)
             .setTitle("AI PHOTO ENHANCE")
             .setMessage(
@@ -885,7 +984,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // PRO SETTINGS
+
     private fun showSettings() {
+
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(20))
@@ -902,6 +1003,7 @@ class MainActivity : ComponentActivity() {
         panel.addView(title)
 
         val info = TextView(this).apply {
+
             text = """
                 ProCam Studio
                 Native CameraX Edition
@@ -940,14 +1042,19 @@ class MainActivity : ComponentActivity() {
         root.addView(
             panel,
             FrameLayout.LayoutParams(
-                -1, -2, Gravity.CENTER
+                -1,
+                -2,
+                Gravity.CENTER
             ).apply {
                 setMargins(dp(20), dp(20), dp(20), dp(20))
             }
         )
     }
 
+    // MODE DISPLAY
+
     private fun updateMode() {
+
         shutter?.text = "●"
 
         statusText?.text = when {
@@ -960,6 +1067,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun message(text: String) {
+
         Toast.makeText(
             this,
             text,
@@ -973,7 +1081,8 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // CAMERA GRID
+    // CAMERA GRID OVERLAY
+
     private class GridOverlay(
         context: android.content.Context
     ) : View(context) {
@@ -986,16 +1095,35 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onDraw(canvas: Canvas) {
+
             super.onDraw(canvas)
 
             val w = width.toFloat()
             val h = height.toFloat()
 
-            canvas.drawLine(w / 3, 0f, w / 3, h, paint)
-            canvas.drawLine(2 * w / 3, 0f, 2 * w / 3, h, paint)
+            canvas.drawLine(
+                w / 3, 0f,
+                w / 3, h,
+                paint
+            )
 
-            canvas.drawLine(0f, h / 3, w, h / 3, paint)
-            canvas.drawLine(0f, 2 * h / 3, w, 2 * h / 3, paint)
+            canvas.drawLine(
+                2 * w / 3, 0f,
+                2 * w / 3, h,
+                paint
+            )
+
+            canvas.drawLine(
+                0f, h / 3,
+                w, h / 3,
+                paint
+            )
+
+            canvas.drawLine(
+                0f, 2 * h / 3,
+                w, 2 * h / 3,
+                paint
+            )
         }
     }
 }
