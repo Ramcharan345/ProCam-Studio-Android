@@ -4,7 +4,6 @@ package com.procamstudio.camera
 import android.Manifest
 import android.app.Dialog
 import android.content.ContentValues
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -20,15 +19,26 @@ import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.*
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.*
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.min
 
 class MainActivity : ComponentActivity() {
@@ -36,7 +46,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var previewView: PreviewView
 
-    private var camera: Camera? = null
+    // Explicit CameraX type prevents Camera ambiguity.
+    private var camera: androidx.camera.core.Camera? = null
+
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
@@ -77,9 +89,9 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher =
         registerForActivityResult(
-            ActivityResultContracts.RequestMultiplePermissions()
-        ) {
-            if (hasCameraPermission()) {
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
                 startCamera()
             } else {
                 message("Camera permission required")
@@ -90,17 +102,19 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(
             ActivityResultContracts.GetContent()
         ) { uri ->
-            uri?.let {
+            if (uri != null) {
                 try {
                     startActivity(
-                        Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(it, "image/*")
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW
+                        ).apply {
+                            setDataAndType(uri, "*/*")
                             addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                             )
                         }
                     )
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     message("Cannot open gallery")
                 }
             }
@@ -137,9 +151,7 @@ class MainActivity : ComponentActivity() {
         if (hasCameraPermission()) {
             startCamera()
         } else {
-            permissionLauncher.launch(
-                arrayOf(Manifest.permission.CAMERA)
-            )
+            permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -150,8 +162,8 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun dp(v: Int): Int {
-        return (v * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
     }
 
     private fun rounded(
@@ -166,10 +178,9 @@ class MainActivity : ComponentActivity() {
 
     private fun circleButton(
         text: String,
-        action: () -> Unit,
-        size: Int = 42
+        size: Int = 42,
+        action: () -> Unit
     ): TextView {
-
         return TextView(this).apply {
             this.text = text
             textSize = if (text.length > 3) 10f else 16f
@@ -177,10 +188,7 @@ class MainActivity : ComponentActivity() {
             setTextColor(brownDark)
             background = rounded(cream)
             elevation = dp(3).toFloat()
-
-            setOnClickListener {
-                action()
-            }
+            setOnClickListener { action() }
 
             layoutParams = LinearLayout.LayoutParams(
                 dp(size),
@@ -206,6 +214,7 @@ class MainActivity : ComponentActivity() {
             textSize = 14f
             letterSpacing = 0.12f
             setTextColor(white)
+            setTypeface(null, Typeface.BOLD)
         }
 
         top.addView(
@@ -213,9 +222,8 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        // Corrected button call
         top.addView(
-            circleButton("⚙", { showSettings() })
+            circleButton("⚙") { showSettings() }
         )
 
         root.addView(
@@ -223,27 +231,19 @@ class MainActivity : ComponentActivity() {
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
         )
 
-        // Preview overlay
-
-        val tint = View(this).apply {
-            isClickable = false
-        }
-
-        tintView = tint
+        tintView = View(this)
 
         root.addView(
-            tint,
+            tintView,
             FrameLayout.LayoutParams(-1, -1)
         )
-
-        // RIGHT CONTROLS
 
         val side = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
 
-        val controls = listOf(
+        val controls = listOf<Pair<String, () -> Unit>>(
             "⚡" to { toggleFlash() },
             "▦" to { toggleGrid() },
             "📱" to { showPhonePresets() },
@@ -255,9 +255,9 @@ class MainActivity : ComponentActivity() {
             "PRO" to { showSettings() }
         )
 
-        controls.forEach {
+        controls.forEach { item ->
             side.addView(
-                circleButton(it.first, it.second, 40)
+                circleButton(item.first, 40, item.second)
             )
         }
 
@@ -272,8 +272,6 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        // BOTTOM CONTROLS
-
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -281,7 +279,6 @@ class MainActivity : ComponentActivity() {
         }
 
         statusText = TextView(this).apply {
-            text = "NATURAL"
             textSize = 11f
             setTextColor(white)
             gravity = Gravity.CENTER
@@ -305,11 +302,9 @@ class MainActivity : ComponentActivity() {
 
         listOf(1f, 2f, 3f).forEach { value ->
             zoomRow.addView(
-                circleButton(
-                    "${value.toInt()}×",
-                    { setZoom(value) },
-                    43
-                )
+                circleButton("${value.toInt()}×", 43) {
+                    setZoom(value)
+                }
             )
         }
 
@@ -322,24 +317,15 @@ class MainActivity : ComponentActivity() {
         }
 
         listOf("PHOTO", "VIDEO", "PORTRAIT").forEach { mode ->
-
             val button = TextView(this).apply {
                 text = mode
                 textSize = 11f
                 gravity = Gravity.CENTER
                 setTextColor(white)
                 setPadding(dp(13), dp(11), dp(13), dp(11))
-
                 setOnClickListener {
-
-                    if (recording != null) {
-                        message("Stop recording first")
-                        return@setOnClickListener
-                    }
-
                     videoMode = mode == "VIDEO"
                     portraitMode = mode == "PORTRAIT"
-
                     updateMode()
                 }
             }
@@ -361,9 +347,9 @@ class MainActivity : ComponentActivity() {
         }
 
         captureRow.addView(
-            circleButton("▣", {
+            circleButton("▣", 52) {
                 galleryLauncher.launch("image/*")
-            }, 52)
+            }
         )
 
         shutter = TextView(this).apply {
@@ -385,29 +371,22 @@ class MainActivity : ComponentActivity() {
 
         captureRow.addView(
             shutter,
-            LinearLayout.LayoutParams(
-                dp(78),
-                dp(78)
-            ).apply {
+            LinearLayout.LayoutParams(dp(78), dp(78)).apply {
                 setMargins(dp(25), dp(5), dp(25), dp(5))
             }
         )
 
         captureRow.addView(
-            circleButton("▶", {
+            circleButton("▶", 52) {
                 galleryLauncher.launch("video/*")
-            }, 52)
+            }
         )
 
         bottom.addView(captureRow)
 
         root.addView(
             bottom,
-            FrameLayout.LayoutParams(
-                -1,
-                -2,
-                Gravity.BOTTOM
-            )
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
         )
 
         updateMode()
@@ -415,34 +394,25 @@ class MainActivity : ComponentActivity() {
         // TAP TO FOCUS
 
         previewView.setOnTouchListener { _, event ->
-
             if (event.action == MotionEvent.ACTION_UP) {
-
                 try {
                     val point =
-                        previewView.meteringPointFactory
-                            .createPoint(event.x, event.y)
+                        previewView.meteringPointFactory.createPoint(
+                            event.x,
+                            event.y
+                        )
 
-                    val action =
-                        FocusMeteringAction.Builder(point)
-                            .setAutoCancelDuration(
-                                3,
-                                TimeUnit.SECONDS
-                            )
-                            .build()
+                    val action = FocusMeteringAction.Builder(point)
+                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                        .build()
 
-                    camera?.cameraControl
-                        ?.startFocusAndMetering(action)
-
+                    camera?.cameraControl?.startFocusAndMetering(action)
                 } catch (_: Exception) {
                 }
             }
-
             true
         }
     }
-
-    // MODE DISPLAY
 
     private fun updateMode() {
 
@@ -507,7 +477,15 @@ class MainActivity : ComponentActivity() {
                     videoCapture
                 )
 
-                camera?.cameraControl?.setZoomRatio(zoom)
+                val state = camera?.cameraInfo?.zoomState?.value
+
+                if (state != null) {
+                    zoom = zoom.coerceIn(
+                        state.minZoomRatio,
+                        state.maxZoomRatio
+                    )
+                    camera?.cameraControl?.setZoomRatio(zoom)
+                }
 
                 message("Camera ready")
 
@@ -518,7 +496,7 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    // FRONT / BACK CAMERA
+    // CAMERA SWITCH
 
     private fun switchCamera() {
 
@@ -527,9 +505,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        lens = if (
-            lens == CameraSelector.LENS_FACING_BACK
-        ) {
+        lens = if (lens == CameraSelector.LENS_FACING_BACK) {
             CameraSelector.LENS_FACING_FRONT
         } else {
             CameraSelector.LENS_FACING_BACK
@@ -556,7 +532,6 @@ class MainActivity : ComponentActivity() {
         )
 
         camera?.cameraControl?.setZoomRatio(zoom)
-
         message("$zoom× zoom")
     }
 
@@ -575,12 +550,9 @@ class MainActivity : ComponentActivity() {
         }
 
         flashOn = !flashOn
-
         current.cameraControl.enableTorch(flashOn)
 
-        message(
-            if (flashOn) "Flash ON" else "Flash OFF"
-        )
+        message(if (flashOn) "Flash ON" else "Flash OFF")
     }
 
     // GRID
@@ -590,22 +562,15 @@ class MainActivity : ComponentActivity() {
         gridOn = !gridOn
 
         if (gridOn) {
-
-            val grid = GridOverlay(this)
-            gridView = grid
+            gridView = GridOverlay(this)
 
             root.addView(
-                grid,
+                gridView,
                 1,
                 FrameLayout.LayoutParams(-1, -1)
             )
-
         } else {
-
-            gridView?.let {
-                root.removeView(it)
-            }
-
+            gridView?.let { root.removeView(it) }
             gridView = null
         }
 
@@ -626,7 +591,6 @@ class MainActivity : ComponentActivity() {
             var remaining = timerSeconds
 
             val task = object : Runnable {
-
                 override fun run() {
 
                     timerText?.text = "Capture in $remaining"
@@ -665,44 +629,40 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        val options =
-            ImageCapture.OutputFileOptions.Builder(
-                contentResolver,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                values
-            ).build()
+        val options = ImageCapture.OutputFileOptions.Builder(
+            contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values
+        ).build()
 
         capture.takePicture(
             options,
             ContextCompat.getMainExecutor(this),
-
             object : ImageCapture.OnImageSavedCallback {
 
                 override fun onImageSaved(
                     result: ImageCapture.OutputFileResults
                 ) {
-
-                    val uri = result.savedUri ?: run {
-                        message("Photo saved")
-                        return
-                    }
+                    val uri = result.savedUri ?: return
 
                     val look = selectedLook
                     val ratio = selectedRatio
-                    val enhance = aiEnhance
-                    val bright = brightness + exposure * 10f
+                    val doEnhance = aiEnhance
+                    val bright = brightness
                     val cont = contrast
                     val sat = saturation
+                    val exp = exposure
 
                     Thread {
                         processPhoto(
                             uri,
                             look,
                             ratio,
-                            enhance,
+                            doEnhance,
                             bright,
                             cont,
-                            sat
+                            sat,
+                            exp
                         )
 
                         runOnUiThread {
@@ -727,15 +687,14 @@ class MainActivity : ComponentActivity() {
         look: String,
         ratio: String,
         enhance: Boolean,
-        brightnessValue: Float,
+        brightValue: Float,
         contrastValue: Float,
-        saturationValue: Float
+        saturationValue: Float,
+        exposureValue: Float
     ) {
 
         try {
-
-            val input = contentResolver.openInputStream(uri)
-                ?: return
+            val input = contentResolver.openInputStream(uri) ?: return
 
             val original = input.use {
                 BitmapFactory.decodeStream(it)
@@ -745,29 +704,20 @@ class MainActivity : ComponentActivity() {
 
             val width = crop.width
             val height = crop.height
-
             val pixels = IntArray(width * height)
 
             crop.getPixels(
-                pixels,
-                0,
-                width,
-                0,
-                0,
-                width,
-                height
+                pixels, 0, width, 0, 0, width, height
             )
 
             var warmth = 0f
             var sat = saturationValue
             var cont = contrastValue
-            var bright = brightnessValue
+            var bright = brightValue + exposureValue * 10f
 
             when {
-
                 look.contains("Vivid") ||
-                look.contains("Dynamic") ||
-                look.contains("Velvia") -> {
+                look.contains("Dynamic") -> {
                     sat *= 1.25f
                     cont *= 1.08f
                 }
@@ -855,27 +805,14 @@ class MainActivity : ComponentActivity() {
             }
 
             crop.setPixels(
-                pixels,
-                0,
-                width,
-                0,
-                0,
-                width,
-                height
+                pixels, 0, width, 0, 0, width, height
             )
 
             contentResolver.openOutputStream(uri, "w")?.use {
-                crop.compress(
-                    Bitmap.CompressFormat.JPEG,
-                    95,
-                    it
-                )
+                crop.compress(Bitmap.CompressFormat.JPEG, 95, it)
             }
 
-            if (crop !== original) {
-                original.recycle()
-            }
-
+            if (crop !== original) original.recycle()
             crop.recycle()
 
         } catch (e: Exception) {
@@ -889,18 +826,12 @@ class MainActivity : ComponentActivity() {
     ): Bitmap {
 
         val parts = ratio.split(":")
-
         if (parts.size != 2) return bitmap
 
-        val target =
-            parts[0].toFloat() / parts[1].toFloat()
+        val target = parts[0].toFloat() / parts[1].toFloat()
+        val current = bitmap.width.toFloat() / bitmap.height
 
-        val current =
-            bitmap.width.toFloat() / bitmap.height
-
-        if (kotlin.math.abs(current - target) < 0.01f) {
-            return bitmap
-        }
+        if (abs(current - target) < 0.01f) return bitmap
 
         val width: Int
         val height: Int
@@ -952,29 +883,24 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        val options =
-            MediaStoreOutputOptions.Builder(
-                contentResolver,
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            ).setContentValues(values).build()
+        val options = MediaStoreOutputOptions.Builder(
+            contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        ).setContentValues(values).build()
 
         try {
-
             recording = video.output
                 .prepareRecording(this, options)
-                .start(
-                    ContextCompat.getMainExecutor(this)
-                ) { event ->
+                .start(ContextCompat.getMainExecutor(this)) { event ->
 
                     when (event) {
 
                         is VideoRecordEvent.Start -> {
-                            updateMode()
+                            shutter?.text = "■"
                             message("Recording...")
                         }
 
                         is VideoRecordEvent.Finalize -> {
-
                             recording = null
                             updateMode()
 
@@ -998,19 +924,14 @@ class MainActivity : ComponentActivity() {
     private fun createPanel(
         title: String,
         content: LinearLayout
-    ): Dialog {
+    ) {
 
         val dialog = Dialog(this)
 
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(cream, 22)
-            setPadding(
-                dp(16),
-                dp(14),
-                dp(16),
-                dp(16)
-            )
+            setPadding(dp(16), dp(14), dp(16), dp(16))
         }
 
         val header = LinearLayout(this).apply {
@@ -1035,10 +956,7 @@ class MainActivity : ComponentActivity() {
                 gravity = Gravity.CENTER
                 setTextColor(white)
                 background = rounded(brown, 10)
-
-                setOnClickListener {
-                    dialog.dismiss()
-                }
+                setOnClickListener { dialog.dismiss() }
             },
             LinearLayout.LayoutParams(dp(38), dp(38))
         )
@@ -1046,7 +964,6 @@ class MainActivity : ComponentActivity() {
         outer.addView(header)
 
         val scroll = ScrollView(this).apply {
-            isFillViewport = false
             addView(content)
         }
 
@@ -1062,7 +979,6 @@ class MainActivity : ComponentActivity() {
         dialog.show()
 
         dialog.window?.apply {
-
             setBackgroundDrawableResource(
                 android.R.color.transparent
             )
@@ -1072,23 +988,18 @@ class MainActivity : ComponentActivity() {
                 (resources.displayMetrics.heightPixels * 0.82).toInt()
             )
 
-            addFlags(
-                WindowManager.LayoutParams.FLAG_DIM_BEHIND
-            )
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
 
             attributes = attributes.apply {
                 dimAmount = 0.65f
             }
         }
-
-        return dialog
     }
 
     private fun section(
         parent: LinearLayout,
         title: String
     ) {
-
         parent.addView(
             TextView(this).apply {
                 text = title
@@ -1099,8 +1010,6 @@ class MainActivity : ComponentActivity() {
             }
         )
     }
-
-    // SETTINGS SLIDERS
 
     private fun settingSlider(
         parent: LinearLayout,
@@ -1129,16 +1038,11 @@ class MainActivity : ComponentActivity() {
             setTextColor(brownDark)
         }
 
-        row.addView(
-            label,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-
+        row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(value)
         parent.addView(row)
 
         val slider = SeekBar(this).apply {
-
             max = maxValue - minValue
             progress = initial - minValue
 
@@ -1156,20 +1060,13 @@ class MainActivity : ComponentActivity() {
                         progress: Int,
                         fromUser: Boolean
                     ) {
-
                         val result = progress + minValue
-
                         value.text = "$result$suffix"
                         changed(result)
                     }
 
-                    override fun onStartTrackingTouch(
-                        seekBar: SeekBar?
-                    ) {}
-
-                    override fun onStopTrackingTouch(
-                        seekBar: SeekBar?
-                    ) {}
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
                 }
             )
         }
@@ -1187,31 +1084,19 @@ class MainActivity : ComponentActivity() {
 
         section(content, "IMAGE SETTINGS")
 
-        settingSlider(
-            content, "Brightness",
-            (brightness + 100).toInt(), 0, 200, "%"
-        ) {
+        settingSlider(content, "Brightness", 100, 0, 200, "%") {
             brightness = (it - 100).toFloat()
         }
 
-        settingSlider(
-            content, "Contrast",
-            (contrast * 100).toInt(), 0, 200, "%"
-        ) {
+        settingSlider(content, "Contrast", 100, 0, 200, "%") {
             contrast = it / 100f
         }
 
-        settingSlider(
-            content, "Saturation",
-            (saturation * 100).toInt(), 0, 200, "%"
-        ) {
+        settingSlider(content, "Saturation", 100, 0, 200, "%") {
             saturation = it / 100f
         }
 
-        settingSlider(
-            content, "Exposure",
-            exposure.toInt(), -10, 10, ""
-        ) {
+        settingSlider(content, "Exposure", 0, -10, 10, "") {
             exposure = it.toFloat()
         }
 
@@ -1242,27 +1127,23 @@ class MainActivity : ComponentActivity() {
             it.startsWith(selectedRatio)
         }
 
-        spinner.setSelection(
-            if (current >= 0) current else 0
-        )
+        spinner.setSelection(if (current >= 0) current else 0)
 
         spinner.onItemSelectedListener =
-            object : AdapterView.OnItemSelectedListener {
+            object : android.widget.AdapterView.OnItemSelectedListener {
 
                 override fun onNothingSelected(
-                    parent: AdapterView<*>?
+                    parent: android.widget.AdapterView<*>?
                 ) {}
 
                 override fun onItemSelected(
-                    parent: AdapterView<*>?,
+                    parent: android.widget.AdapterView<*>?,
                     view: View?,
                     position: Int,
                     id: Long
                 ) {
-
                     selectedRatio =
                         ratios[position].substringBefore(" -")
-
                 }
             }
 
@@ -1278,16 +1159,14 @@ class MainActivity : ComponentActivity() {
         }
 
         val timerButton = TextView(this).apply {
-
             text = "TIMER OFF"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(white)
             background = rounded(brown, 12)
-            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
 
             setOnClickListener {
-
                 timerSeconds = when (timerSeconds) {
                     0 -> 3
                     3 -> 10
@@ -1303,13 +1182,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val focusButton = TextView(this).apply {
-
             text = "AUTO FOCUS"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(white)
             background = rounded(brown, 12)
-            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
 
             setOnClickListener {
                 camera?.cameraControl?.cancelFocusAndMetering()
@@ -1318,16 +1196,14 @@ class MainActivity : ComponentActivity() {
         }
 
         val resetButton = TextView(this).apply {
-
             text = "RESET"
             textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(white)
             background = rounded(brown, 12)
-            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
 
             setOnClickListener {
-
                 brightness = 0f
                 contrast = 1f
                 saturation = 1f
@@ -1335,18 +1211,15 @@ class MainActivity : ComponentActivity() {
                 selectedRatio = "4:3"
                 selectedLook = "Natural"
                 aiEnhance = false
-
-                message("Settings reset")
+                zoom = 1f
+                camera?.cameraControl?.setZoomRatio(1f)
+                updatePreviewLook()
                 updateMode()
+                message("Settings reset")
             }
         }
 
-        listOf(
-            timerButton,
-            focusButton,
-            resetButton
-        ).forEach {
-
+        listOf(timerButton, focusButton, resetButton).forEach {
             actions.addView(
                 it,
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -1359,7 +1232,7 @@ class MainActivity : ComponentActivity() {
 
         content.addView(
             TextView(this).apply {
-                text = "Image adjustments and aspect ratio are applied to saved photos. Hardware features depend on device support."
+                text = "Adjustments and aspect ratio are applied to saved photos. Hardware features depend on device support."
                 textSize = 11f
                 setTextColor(Color.DKGRAY)
                 setPadding(0, dp(10), 0, dp(5))
@@ -1373,54 +1246,33 @@ class MainActivity : ComponentActivity() {
 
     private val phoneGroups = linkedMapOf(
         "APPLE IPHONE" to listOf(
-            "iPhone Natural",
-            "iPhone Vivid",
-            "iPhone Warm",
-            "iPhone Cool",
-            "iPhone Rich",
-            "iPhone Cinematic",
-            "iPhone Portrait",
-            "iPhone Night"
+            "iPhone Natural", "iPhone Vivid",
+            "iPhone Warm", "iPhone Cool",
+            "iPhone Rich", "iPhone Cinematic",
+            "iPhone Portrait", "iPhone Night"
         ),
-
         "SAMSUNG GALAXY" to listOf(
-            "Galaxy Natural",
-            "Galaxy Vivid",
-            "Galaxy Warm",
-            "Galaxy Cool",
-            "Galaxy Portrait",
-            "Galaxy Landscape",
+            "Galaxy Natural", "Galaxy Vivid",
+            "Galaxy Warm", "Galaxy Cool",
+            "Galaxy Portrait", "Galaxy Landscape",
             "Galaxy Night"
         ),
-
         "GOOGLE PIXEL" to listOf(
-            "Pixel Natural",
-            "Pixel HDR",
-            "Pixel Warm",
-            "Pixel Cool",
-            "Pixel Portrait",
-            "Pixel Night"
+            "Pixel Natural", "Pixel HDR",
+            "Pixel Warm", "Pixel Cool",
+            "Pixel Portrait", "Pixel Night"
         ),
-
         "XIAOMI / REDMI / POCO" to listOf(
-            "Xiaomi Vivid",
-            "Xiaomi Natural",
-            "Redmi Standard",
-            "Redmi Vivid",
-            "POCO Dynamic",
-            "POCO Cinema"
+            "Xiaomi Vivid", "Xiaomi Natural",
+            "Redmi Standard", "Redmi Vivid",
+            "POCO Dynamic", "POCO Cinema"
         ),
-
         "ONEPLUS / OPPO / VIVO / REALME" to listOf(
-            "OnePlus Hasselblad",
-            "OPPO Natural",
-            "Vivo ZEISS",
-            "Realme Vivid"
+            "OnePlus Hasselblad", "OPPO Natural",
+            "Vivo ZEISS", "Realme Vivid"
         ),
-
         "MOTOROLA / SONY" to listOf(
-            "Motorola Natural",
-            "Sony Xperia Natural"
+            "Motorola Natural", "Sony Xperia Natural"
         )
     )
 
@@ -1428,54 +1280,34 @@ class MainActivity : ComponentActivity() {
 
     private val cameraGroups = linkedMapOf(
         "SONY" to listOf(
-            "Sony Standard",
-            "Sony Vivid",
-            "Sony S-Cinetone Look",
-            "Sony S-Log Look",
+            "Sony Standard", "Sony Vivid",
+            "Sony S-Cinetone Look", "Sony S-Log Look",
             "Sony Portrait"
         ),
-
         "CANON" to listOf(
-            "Canon Neutral",
-            "Canon Standard",
-            "Canon Portrait",
-            "Canon Landscape",
+            "Canon Neutral", "Canon Standard",
+            "Canon Portrait", "Canon Landscape",
             "Canon Cinema"
         ),
-
         "NIKON" to listOf(
-            "Nikon Standard",
-            "Nikon Neutral",
-            "Nikon Vivid",
-            "Nikon Portrait",
+            "Nikon Standard", "Nikon Neutral",
+            "Nikon Vivid", "Nikon Portrait",
             "Nikon Landscape"
         ),
-
         "FUJIFILM" to listOf(
-            "Fuji Provia Look",
-            "Fuji Velvia Look",
-            "Fuji Astia Look",
-            "Fuji Classic Chrome",
+            "Fuji Provia Look", "Fuji Velvia Look",
+            "Fuji Astia Look", "Fuji Classic Chrome",
             "Fuji Acros"
         ),
-
         "LEICA / PANASONIC" to listOf(
-            "Leica Natural",
-            "Leica Monochrome",
-            "Leica Rich",
-            "Panasonic Cinema"
+            "Leica Natural", "Leica Monochrome",
+            "Leica Rich", "Panasonic Cinema"
         ),
-
         "CREATIVE LOOKS" to listOf(
-            "Cinematic",
-            "Hollywood",
-            "Teal & Orange",
-            "Golden Hour",
-            "Vintage Film",
-            "Black & White",
-            "Brown & Cream",
-            "Portrait Soft",
-            "Landscape Vivid"
+            "Cinematic", "Hollywood", "Teal & Orange",
+            "Golden Hour", "Vintage Film",
+            "Black & White", "Brown & Cream",
+            "Portrait Soft", "Landscape Vivid"
         )
     )
 
@@ -1508,30 +1340,25 @@ class MainActivity : ComponentActivity() {
             presets.forEach { preset ->
 
                 val button = TextView(this).apply {
-
                     text = preset
                     textSize = 10f
                     gravity = Gravity.CENTER
-                    setPadding(
-                        dp(5), dp(12), dp(5), dp(12)
-                    )
+                    setTextColor(brownDark)
+                    setPadding(dp(5), dp(12), dp(5), dp(12))
 
                     background = rounded(
                         if (selectedLook == preset) brown else pale,
                         12
                     )
 
-                    setTextColor(
-                        if (selectedLook == preset) white else brownDark
-                    )
+                    if (selectedLook == preset) {
+                        setTextColor(white)
+                    }
 
                     setOnClickListener {
-
                         selectedLook = preset
-
                         updatePreviewLook()
                         updateMode()
-
                         message("$preset selected")
                     }
                 }
@@ -1541,15 +1368,11 @@ class MainActivity : ComponentActivity() {
                     GridLayout.LayoutParams().apply {
                         width = 0
                         height = dp(51)
-
                         columnSpec = GridLayout.spec(
                             GridLayout.UNDEFINED,
                             1f
                         )
-
-                        setMargins(
-                            dp(3), dp(3), dp(3), dp(3)
-                        )
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
                     }
                 )
             }
@@ -1565,7 +1388,6 @@ class MainActivity : ComponentActivity() {
     private fun updatePreviewLook() {
 
         val color = when {
-
             selectedLook.contains("Warm") ||
             selectedLook.contains("Golden") ->
                 Color.rgb(255, 165, 80)
@@ -1633,7 +1455,6 @@ class MainActivity : ComponentActivity() {
 
                 updatePreviewLook()
                 updateMode()
-
                 message("White balance: ${options[index]}")
             }
             .setNegativeButton("CLOSE", null)
@@ -1685,7 +1506,8 @@ class MainActivity : ComponentActivity() {
         )
 
         message(
-            if (hdrOn) "HDR assist ON" else "HDR assist OFF"
+            if (hdrOn) "HDR exposure assist ON"
+            else "HDR exposure assist OFF"
         )
     }
 
@@ -1706,7 +1528,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // CAMERA GRID
+    // GRID OVERLAY
 
     private class GridOverlay(
         context: android.content.Context
@@ -1720,35 +1542,15 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onDraw(canvas: Canvas) {
-
             super.onDraw(canvas)
 
             val w = width.toFloat()
             val h = height.toFloat()
 
-            canvas.drawLine(
-                w / 3, 0f,
-                w / 3, h,
-                paint
-            )
-
-            canvas.drawLine(
-                2 * w / 3, 0f,
-                2 * w / 3, h,
-                paint
-            )
-
-            canvas.drawLine(
-                0f, h / 3,
-                w, h / 3,
-                paint
-            )
-
-            canvas.drawLine(
-                0f, 2 * h / 3,
-                w, 2 * h / 3,
-                paint
-            )
+            canvas.drawLine(w / 3, 0f, w / 3, h, paint)
+            canvas.drawLine(2 * w / 3, 0f, 2 * w / 3, h, paint)
+            canvas.drawLine(0f, h / 3, w, h / 3, paint)
+            canvas.drawLine(0f, 2 * h / 3, w, 2 * h / 3, paint)
         }
     }
 }
